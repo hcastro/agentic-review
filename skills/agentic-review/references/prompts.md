@@ -27,8 +27,11 @@ Fill the `<...>` slots. Paste the brief's purpose paragraph and invariants into 
 ## State that ships
 <What is live after the release: the feature on, the feature off behind a default, a migration applied. Blocking is judged against this.>
 
-## Round budget
-<1 fix round and 1 fix-check, unless the owner set another number.>
+## Release requirements
+<Named requirement, supported action or runtime event, expected result and material consequence of failure. Include mandatory checks.>
+
+## Repair policy
+<Owner or project policy, including continuous repair when authorized. Default to one fix round and one fix-check only when unspecified.>
 
 ## Decisions already made
 - <Design choice the fix must not reopen, with the reason.>
@@ -37,6 +40,10 @@ Fill the `<...>` slots. Paste the brief's purpose paragraph and invariants into 
 - <Paths, processes, services or machines nobody may touch.>
 
 ## Checks that cover this change
+- Focused checks and affected dependencies for each edit
+- Required final checks, exact revision or freshness constraints and retry rules
+- Installed version, activation and observable end-to-end evidence needed
+- Independent work that can continue while a check is pending
 - <name>: `<command>`
 - Setup: `<install command, if fresh copies need one>`
 
@@ -80,9 +87,11 @@ The implementer's report, for build and fix rounds alike:
 1. Verdict: one paragraph with counts (items fixed, rejected, tests added).
 2. Per item: fixed or rejected; the change at file:line; the test at file:line; the red run and the green run; or the rejection reason and the requirement it conflicts with.
 3. Coverage claims: every claim that something is covered or can never happen, each with the test that would fail if the claim broke.
-4. Baseline: the same checks on untouched <base>, when a check fails.
+4. Baseline: cite evidence from untouched <base> for failures when a comparison is safe and permitted.
 5. Every command you ran, with its exit code, failing runs included.
 6. Limits: what you could not run or verify, and why.
+7. For recurring failures, give one before/after comparison for all affected cases, the opposite behavior and a normal control. Explain the common cause and the approach that replaced the failed one.
+8. Identify tested inputs, evidence paths and any reason to invalidate prior passes. Separate test results from observations on an installed build.
 ```
 
 ## Machine rules
@@ -98,7 +107,7 @@ and run everything there. Throwaway git repos go under your scratch folder.
 - Kill only processes whose pid you recorded (bash <skill-dir>/scripts/fake-tool.sh for a fake git or delta, then bash <skill-dir>/scripts/kill-recorded.sh). Never kill by name or pattern (pkill, pgrep -f, killall): other sessions run on this machine.
 - Remove only paths you created. Use /bin/cp and /bin/rm.
 - To check whether a test can fail, use bash <skill-dir>/scripts/mutate.sh <copy> <mutations.tsv> -- <test command>.
-- The machine may be loaded: rerun a timeout in isolation with a longer timeout before calling it a defect.
+- Preserve failures and respect the project’s retry limits. Isolate timeouts only if permitted. Never rerun a live trial just to get a pass.
 <If the area needs native file watching: "Native fs.watch fails inside the command sandbox; run those probes with the sandbox disabled, keeping every file under your scratch folder.">
 ```
 
@@ -121,7 +130,7 @@ The code is in <snapshot>/tree. Treat it as read-only. The full change against <
 
 The state that ships: <state>. Say for each finding whether it breaks that state.
 
-Report only real, evidenced issues. Each finding: title, severity (blocker, major, minor), file, line, evidence, scenario (the steps that make it fail), fix, a reproduction when you have one (say whether you ran it and quote the output), and whether the base has the same behavior (new or pre-existing) when you can tell. Style nits are out of scope. Never copy a secret value into a finding. An empty list is a fine answer.
+For each proposed finding give a title, file and line, suggested severity, supported action or event, expected and observed results, named requirement, impact and evidence. Cite a reproduction and output, an incident trace or a decisive path with concrete inputs. Say what you ran, what you inferred and what you could not verify. Explain whether the base has it when you can tell. Suggest a fix. The orchestrator decides severity and blocking. Omit speculation, style nits and secret values. An empty list is fine.
 
 Your lens: <lens text>
 ```
@@ -148,10 +157,10 @@ Extra lenses (full depth only; pick up to two from the risk tags and the diff, a
 - **design fidelity** (required when an approved prototype exists): compare the built result to the prototype, state by state. Screenshots side by side where possible.
 - **merge** (required when the change contains a merge): behavior from both sides survives; docs, runbooks or config that now contradict each other; tests the merge left unable to fail; stale budgets, thresholds or fixtures; conflict resolutions that silently dropped one side.
 
-Re-review addendum (a second full review happens only when the owner asks for one or the change now contains a merge; append this to every lens prompt then):
+For a required or justified wider review, add the following to the prompts for the affected areas only.
 
 ```
-This is a re-review after fix rounds. Weight what fixes tend to break: failure reporting (the real reason thrown away), state machines under flapping or transient inputs, changes to shared helpers and to error, exit or status contracts, and tests that can no longer fail.
+Scope this pass to <changes, risk and prior evidence invalidated>. Weight what fixes tend to break: failure reporting (the real reason thrown away), state machines under flapping or transient inputs, changes to shared helpers and to error, exit or status contracts, and tests that can no longer fail.
 
 Earlier findings and their status:
 <ledger: id, status, severity, title, file>
@@ -175,11 +184,12 @@ The code is in <snapshot>/tree (read-only). The change is <snapshot>/change.patc
 Claimed defect: <title>
 Where: <file>:<line> (and <other files> where other reviewers saw it)
 Scenario: <scenario>
-Raised as: <severity>, by <n> independent reviewer(s)
+Shipped state and relevant requirement: <state and requirement>
+Evidence required to refute: <executed check for a major or blocker, otherwise a decisive trace>
 
 Try to refute it. Trace the code path yourself.
 - refuted: the code already handles it, the scenario cannot happen in the real system, the claim misreads the code, or nothing breaks today. To refute a blocker or major, run something that shows it (a test, a probe, a command) and quote the output. A refutation from reading alone counts as unverifiable.
-- confirmed: you traced the failing path. Set the severity to what the scenario really costs against the invariants, and downgrade an overstated claim. If you can show the failure with a short command or test, give it.
+- confirmed: identify the supported path, expected and actual outcome, evidence, broken requirement and impact. Suggest severity and give the reason. The orchestrator decides.
 - unverifiable: only a run you cannot do safely here (timing, a real device, an external service, production data) would decide it. Name that run.
 If you refute because the purpose, the spec or a plan asks for this behavior, say intended-by-spec and quote the line.
 Also check the base: say new (the change introduced or exposed it) or pre-existing (the base behaves the same), and how you know.
@@ -187,7 +197,7 @@ Also check the base: say new (the change introduced or exposed it) or pre-existi
 Return: verdict, reason class, severity, new or pre-existing, reason, reproduction or the command you ran with its output, the run needed if unverifiable, and the smallest correct fix if confirmed.
 ```
 
-Second refuter for a blocker or major that came back refuted or unverifiable: the same prompt, plus "You are an independent second verifier." Never show it the first verdict. Use another model family when one is available.
+At full depth, a second refuter for a blocker or major that came back refuted or unverifiable: the same prompt, plus "You are an independent second verifier." Never show it the first verdict. Use another model family when one is available.
 
 ## Fix
 
@@ -211,13 +221,13 @@ Interfaces between groups (fixed; another implementer codes against them in para
 
 Rules for this round:
 - Fix every item below, or reject one only with a reason you verified against the code. Say which requirement a rejection conflicts with, so it goes back to whoever owns that requirement.
-- Items that share a cause are grouped. Fix the cause once and say which items it closes.
+- Items that share a cause are grouped. Fix the cause once and say which items it closes. Preserve the behaviors each fix must keep working.
 - For each item, write a test that fails before your fix and passes after it, where a test is possible. Show the red run and the green run.
 - Never weaken, delete, skip or loosen an existing assertion or fixture to make a test pass. If one is wrong, say why and change only that.
 - Change nothing the items do not need. If a fix goes through a shared helper, list every caller and say why each is still right.
 - If a fix seems to need a new mechanism (a new check with its own rules, a new stored field, a new authorization path, a new process or protocol), stop and say so in the report. Do not build it in this round.
 - If a fix adds an exception, latch, guard, timeout or retry to satisfy one requirement, add a test for the opposite requirement too.
-- Run the fast checks for the changed area. The full suite runs once, on the commit that ships.
+- Run checks for this delta and affected callers. Keep earlier matching passes. Respect the project’s required trials and final checks on the exact release candidate.
 - Kill only processes whose pid your test or probe recorded; never by name or pattern. Remove only paths you created.
 - <commit policy, stated once>
 
@@ -226,12 +236,15 @@ Rules for this round:
 ### 1. [<severity>] <title>
 id <id>; <file>:<line>; found by <lenses>; <new | pre-existing, pulled in by the owner>
 Evidence: <evidence>
-Scenario: <scenario>
+Supported action or event: <action>
+Expected and observed outcomes: <difference>
+Requirement and impact: <name, consequence, severity rationale>
+Behavior to preserve: <success case>
 Suggested fix: <fix>
 Reproduction: <reproduction, if any>
 Verifier: <refuter's reason>
 Last fix-check said: <checker evidence, for a carried-over item>
-<For a pendulum item: "This area has swung between failures: A -> B. Write a test for each failure mode first, and make them pass together.">
+<For R2, include the stable group, all prior failure cases and the failed approach. Before editing, compare them together with the opposite behavior and a normal control. Explain the shared cause and what will change in the approach. Keep every case and show the same comparison after the repair. Flag an actual conflict between requirements.>
 
 ## Before you report
 Run these checks and fix what fails:
@@ -256,11 +269,12 @@ The fixed code is in <snapshot>/tree (read-only). <machine rules, with your-id =
 
 The implementer's report is <piece-dir>/reports/fix-<n>.md. Do not trust it: check every claim in the code, starting with its coverage claims.
 
-Check these items:
-<numbered items: n, id, severity, title, file:line, scenario, last check note>
+Check only the delta, its affected dependencies and these items:
+<numbered items with group, evidence, release requirement, cases to preserve and last check note>
+For recurring failures, verify the joint comparison. Did the new approach fix all cases together without losing an earlier success?
 
 For each item decide: fixed; partial (say exactly what is left); not-fixed; rejected-ok (the rejection holds against the code and the stated requirements); rejected-wrong. If the item's test would still pass with the fix reverted, the item is partial; revert it in your scratch copy to find out when that is cheap.
-Then list any new real defect this round's changes introduced, with file:line evidence, the scenario, and the item number whose fix caused it. Say for each whether it breaks the state that ships (<state>). Defects that predate this round are out of scope. An empty list is fine.
+For each regression introduced by this delta, identify the parent item, file and line, supported action or event, expected and actual results, evidence, impact and requirement in <state>. Link recurring failures to their group. Do not reopen unrelated findings or count duplicate reports as new failures. An empty list is fine.
 ```
 
 ## Hunt
@@ -274,7 +288,7 @@ Hunt only for defects this round's changes introduced. Work through these in ord
 3. Mirror failures: for every new exception, latch, guard, timeout or budget added to satisfy one requirement, check the opposite requirement still holds. A guard that blocks a false trigger must not block the real one.
 4. Test integrity: every changed or deleted test, fixture or assertion needs a reason. Flag weakened assertions, new skips, mocks of the unit under test, unawaited async assertions, and tests that pass on the initial state.
 5. Coverage claims: try to break each claim in the report that something is covered or can never happen.
-Report each regression with file:line evidence, the scenario, severity, the item number whose fix caused it, and whether it breaks the state that ships. An empty list is fine.
+For each regression give the parent item, file and line, supported action or event, expected and actual results, evidence, impact, named requirement and suggested severity. Flag repeated or opposite failures. The orchestrator decides what blocks. An empty list is fine.
 ```
 
 ## Resume
@@ -288,6 +302,8 @@ Running or paused (resume each by id where the harness can, as with SendMessage 
 <agent-id> <role> <worktree or snapshot> <items>
 
 Done this step: <groups or lenses that reported, with commits>
+Retain: <prior passes with inputs and evidence, recurring groups and joint comparisons>
+Pending: <invalidated checks and why, required final checks, installation status, next independent action>
 
 Message to each paused agent: "You were paused for a usage limit. Continue exactly where you stopped, following the same instructions, and return your report in the requested format."
 

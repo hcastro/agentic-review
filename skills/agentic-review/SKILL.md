@@ -1,13 +1,13 @@
 ---
 name: agentic-review
-description: Takes a change that you or an implementer agent built and runs it through review until it is ready to merge, at a depth that scales with the change. A light review is a diff read plus one or two lenses. A standard review is four lenses with refuters on the findings that need one. A full review adds extra lenses and a regression hunter. Only findings that break the state being shipped block a release, a round budget is set up front, and the rest goes on a follow-up list. Fixed rules pick each next step, the loop's state lives in files on disk, and nothing merges, pushes or deploys without approval. Use when the user asks to review a change or branch they own until it is clean, to run the review loop, to review, fix and re-check, for a light or quick review of their own change, for multi-round or adversarial review of their own work, or when Codex or another implementer finishes a piece that needs review before merge. Not for reviewing someone else's pull request, and not for review without fixes.
+description: Reviews a change you or an implementer built, fixes proven release blockers and checks the fixes. Use for a light, standard, full or adversarial review of your own work, a review loop with fixes, or a pre-merge check after an implementer finishes. Fresh reviewers propose findings. The orchestrator verifies impact in the shipped configuration and decides severity. Review the batch once, test recurring failures together and focus later checks on what changed. Keep required release checks and approvals. Excludes reviews of someone else's pull request and reviews without fixes.
 ---
 
 # Agentic review loop
 
-One agent builds a small change. This session orchestrates: it runs the checks itself, freezes a snapshot, and sends fresh subagents to review it through lenses. The implementer fixes what blocks the release, or rejects an item with a reason. A fix-check then rules on each fixed finding. Everything else that was confirmed goes on a follow-up list for the owner.
+Review one coherent change once. This session runs the checks, freezes the batch and asks fresh reviewers for evidence. You own the severity and release decision under the user's rules. After repairs, check the delta and its effects. Keep independent work moving and report what actually reached the user.
 
-The loop exists because fixing is where new defects come from. In the first case study, 95% of targeted findings were fixed, and 83% of fix rounds still introduced at least one new defect. The loop is sized because review has a cost that grows with every round. In a later case study, a feature that shipped switched off spent four hours in review, 42 findings were fixed, and one of them affected the state that shipped. The evidence for every rule here is in [references/evidence.md](references/evidence.md).
+The loop exists because fixing is where new defects come from. In the first case study, 95% of targeted findings were fixed, and 83% of fix rounds still introduced at least one new defect. The loop is sized because review has a cost that grows with every round. In a later case study, a feature that shipped switched off spent four hours in review, 42 findings were fixed, and one of them affected the state that shipped. The measurements are in [references/evidence.md](references/evidence.md).
 
 **Requirements:** `git`, a way to start fresh agents, and an implementer: Codex CLI, a subagent working in its own git worktree, or a person. Fresh agents come from the harness's own subagent tool (Claude Code's Agent tool, for example) or from `scripts/agent.sh`, which starts one from the shell through any agent CLI. The repo's own checks (tests, typecheck, build) must be runnable from this session. [references/harnesses.md](references/harnesses.md) says how each harness starts one.
 
@@ -23,16 +23,16 @@ Pick the depth when the piece is framed, and write it in `brief.md`. Start from 
 | standard | Ordinary features, changes to shared paths, anything that ships switched on with limited risk | Four default lenses | The findings that need one (step 4) and that would block | One checker per 8 fixed items, and a regression hunter when shared code changed | about 1M |
 | full | Security, unattended or public code that ships switched on, data migrations | Four default lenses plus up to two extra | Every finding that needs one (step 4) | One checker per 8 items, at least two, plus a regression hunter | about 2M, plus about 0.5M per fix-check |
 
-The owner can ask for a deeper review at any point. Never go deeper without asking.
+Follow the agreed review depth. Get approval for a deeper review unless the user’s instructions already authorize it.
 
 ## Roles
 
 | Role | Who | Does | Never does |
 |---|---|---|---|
 | Owner | the user | Sets the goal, the invariants, the depth and the risk rules. Settles design trade-offs. Approves merges, pushes and deploys. Approves any round beyond the budget. | Write fix prompts |
-| Orchestrator | this session | Writes every prompt, runs the gates, takes snapshots, launches reviewers and checkers, triages, decides the next step, keeps the ledger | Edit product code |
+| Orchestrator | this session | Writes every prompt, runs the gates, takes snapshots, launches reviewers and checkers, decides severity and blocking from evidence, chooses the next step, keeps the ledger | Edit product code |
 | Implementer | Codex, a subagent in its own worktree, or a person | Builds the piece and the fix round with red/green tests. Reports every command with its exit code. | Commit (unless the commit policy says so), weaken an assertion, see the reviewers' reasoning beyond the fix prompt, add a new mechanism inside a fix round |
-| Lens reviewer | one fresh subagent per lens | Reads the snapshot through one lens and reports evidenced defects | See other lenses' output |
+| Lens reviewer | one fresh subagent per lens | Reports a supported action, failure, evidence, impact and broken requirement | See other lenses' output |
 | Refuter | one fresh subagent per distinct finding that needs one (see step 4) | Tries to disprove one finding from the code, and says whether the base branch has it too | See other findings or which lens raised it |
 | Fix-checker | fresh subagents, as the depth table says | Rules on each fixed finding and hunts regressions in the fix | Trust the fix report |
 
@@ -47,20 +47,17 @@ These apply to every reviewer, refuter and fix-checker. They are what make sever
 5. **Read-only on code and machine.** Reviewers and checkers run probes only in their own copy from `scripts/scratch.sh`, which gives each agent one absolute path. No installs into shared folders, no edits, no git writes. They kill only processes whose pid they recorded (`scripts/fake-tool.sh` and `scripts/kill-recorded.sh`), never by name or pattern, and remove only paths they created. Probes that could reach a clipboard tool run behind `scripts/fakebin.sh`. These rules go in every reviewer, refuter and checker prompt word for word: other sessions share the machine.
 6. **Vary the reviewer.** When a second model family is available, use it for the second refutation of a high-severity claim. `scripts/agent.sh` starts a reviewer through another CLI (Claude Code, Codex, Cursor, opencode) in one command. Models favor output that resembles their own.
 
-Several pieces at once: run their loops in parallel when they touch different files. Design and build for one piece can run while another is in review. Never run two full reviews at the same time.
+Run independent work in parallel. Queue only the operation that conflicts over files, hardware, a test fixture or a deployment lock. Stagger full reviews to avoid overloading the machine. While one fix waits for evidence, continue other checks and authorized deliveries that can ship independently. Preserve the agreed release unit and all approvals.
 
 ## The loop
 
 ```
-frame -> build -> gates -> snapshot -> REVIEW -> refute -> triage
-                                                              |
-                         blocking findings                    v
-                +---- FIX-CHECK <- snapshot <- fix round <----+
-                |                                             |
-                v                                             v
-        budget spent or clean                    nothing blocking
-                |                                             |
-                +-----> gates -> owner approves -> ship, follow-up list
+frame -> build the batch -> focused checks -> snapshot -> review once
+  -> refute -> triage -> fix proven blockers -> snapshot the delta
+                 ^                                 |
+                 +---- focused fix-check <---------+
+                 |
+                 +---- no open blockers -> final checks -> approved delivery
 ```
 
 ### 0. Frame the piece (owner and orchestrator)
@@ -68,8 +65,8 @@ frame -> build -> gates -> snapshot -> REVIEW -> refute -> triage
 Write `brief.md` in the piece folder: one paragraph on what the change does, three to six invariants, the risk tags, the depth, the state that ships, the round budget, protected resources, settled design decisions, and the checks that cover the change. Use the template in [references/prompts.md](references/prompts.md#brief).
 
 - **Concrete invariants.** "A missing race event is acceptable; a wrong one never is." Abstract invariants cost more regressions per item than concrete ones.
-- **The state that ships.** Say what will be live after the release: the feature on, the feature off behind a default, a migration applied. Blocking is judged against this state.
-- **Round budget.** The default is one fix round and one fix-check. Write a different number only when the owner gives one.
+- **The state that ships.** Name the supported user actions and runtime events, configuration, release requirements and mandatory checks. Give each requirement an ID or a short name. Separate implementation checks from final validation and proof on the installed version.
+- **Round budget.** Default to one fix round and one fix-check unless the user's instructions specify another policy. With ongoing repair authorized, continue until confirmed in-scope blockers are resolved. Never ask for another round on the basis of this default.
 - **Risk tags:** `unattended`, `public`, `security`, `ground-truth`, `prototype` (an approved design exists), `none`. They feed the depth and choose extra lenses.
 - **Size it.** One paragraph should describe it. Findings per review stay between about 7 and 19 whatever the size, so a large change gets sampled. Above about 1,500 changed lines, split the piece, or split the review by area with a lens set per area.
 - **Mechanical guards** for any invariant that matters, such as a test or a preload that fails when a test touches a live directory. A sentence in a prompt doesn't stop an implementer's test run.
@@ -80,14 +77,15 @@ Confirm the brief with the user before the first build or review, unless the use
 
 The implementer works on its own branch from the latest base, in a worktree at the user's worktree location. It uses red/green tests and writes a report that follows the contract in [references/prompts.md](references/prompts.md#report): per item, every command with its exit code, and a coverage-claims list. Give it the checks it will be judged by, so it can run them itself.
 
-When the change already exists (the user built it, or it came from elsewhere), skip to step 2.
+Batch related edits before starting review. If the change already exists, skip to step 2.
 
 ### 2. Gates (orchestrator)
 
-Run the checks that cover the change yourself. Never take the implementer's green on trust.
+Verify the affected behavior yourself. Keep the command, outcome, tested revision or tree, relevant inputs and evidence path for each check.
 
-- **Scale the checks.** Before a review and after a fix round, run the fast ones: format, typecheck and the tests for the changed area. Run the full suite, and any check that costs money or model calls, once, on the commit that will ship.
-- On a failure, decide first whether the product or the check is wrong. Rerun the failing check on the base, on the same machine. Classify the result: introduced, pre-existing or environment. Only an introduced failure goes to the implementer, as a gate item.
+- During implementation, run focused checks. After a fix, run the failing cases, their opposites and checks for affected callers and contracts. Reuse your passing results while the inputs they cover remain unchanged. Inputs include dependencies, fixtures, configuration and the environment the result depends on.
+- Broaden checks only for a changed dependency, a failure, unresolved risk or an explicit requirement. Record which one. On failure, preserve the result and compare with the clean base where safe and permitted. Classify it as introduced, pre-existing or environmental. Keep retry limits and live-test rules. A required check that has yet to pass still prevents release, whatever the cause.
+- Run all required final checks, including the full suite where required, once on the final candidate. Respect any mandated earlier trials. If a check is tied to an exact commit, changing that commit invalidates its result. Never substitute an earlier pass for required fresh evidence.
 
 ### 3. Snapshot (orchestrator)
 
@@ -109,55 +107,55 @@ Launch the lenses for the chosen depth in a single message, so they run in paral
 - **Coverage findings are capped.** The tests lens can remove guards one at a time with `mutate.sh` and report every survivor. Ask it for at most five, the ones that guard an invariant in the state that ships, ranked.
 
 As each lens returns:
-1. Merge duplicates across lenses into distinct defects, and record which lenses found each. Agreement between lenses predicts severity: multi-lens defects were major or worse 68% of the time, single-lens ones 25%.
+1. Merge duplicates across lenses into distinct defects, and record which lenses found each. Agreement helps prioritize investigation, but cannot prove impact. In one study, multi-lens defects were major or worse 68% of the time, single-lens ones 25%.
 2. Send each distinct defect that needs it to its own refuter with the refuter prompt. The refuter gets the claim (title, file:line, scenario) and traces the code itself, without the lens's argument.
    - **Needs a refuter:** every blocker and major, every finding raised from reading alone, and anything lenses disagree on.
    - **Confirmed by its evidence, no refuter:** a finding that two or more lenses each reproduced by running code, or a minor whose lens quotes an executed reproduction or a mutation that survives. Record `reasonClass: "executed-by-lens"`.
-   - **At standard depth,** skip the refuter for a finding that would be deferred either way. At light depth there are no refuters: check a major against the code yourself.
+   - **At standard depth,** skip the refuter for a finding that would be deferred either way. At light depth check proposed blockers and majors yourself.
    - Refuters for minors can run on a cheaper model.
 3. Every refuter also checks the base branch and labels the finding **new** (the change introduced or exposed it) or **pre-existing** (the base behaves the same). Lens reviewers label it when they can tell.
 
 Verdicts and their rules:
-- **confirmed:** the refuter traced the failing path. It also corrects the severity, since reviewers inflate.
+- **confirmed:** the evidence demonstrates the failure on the stated path. Record the refuter's assessment as advice. The orchestrator independently decides severity at triage.
 - **refuted:** a refutation of a blocker or major must cite an executed probe or test. A refutation from reading alone is `unverified`. In the data, read-only refuters refuted 26% of what they saw, and refuters that ran code refuted 7%.
-- **unverifiable:** only a run that can't be done safely here would decide it. A blocking major or blocker stays open as "write the failing test first". Anything else is deferred.
-- **Second refuter** (full depth): a blocker or major that comes back refuted or unverifiable goes to a second, independent refuter, from another model family when available. It survives if either one confirms it.
+- **unverifiable:** describe what is missing and the smallest safe check. Use existing traces or a safe failing test where possible. Keep unsupported claims unverified. A missing required check remains a separate release constraint.
+- **Second refuter** (full depth): a blocker or major that comes back refuted or unverifiable goes to a second, independent refuter, from another model family when available. Send both results to triage. Resolve disagreement against the evidence.
 - **Spec-based refutations:** tag them `intended-by-spec` and quote the line. Revisit them when the spec changes.
 
 Record every finding in the ledger (see below).
 
 ### 5. Triage (orchestrator)
 
-This is the judgment step. Do it in minutes, from the ledger:
+**You decide severity and whether a finding blocks.** Apply the same test to reviewer findings, owner reports and regressions. Record the proposed severity, your verdict and why. Agreement, a label or a surviving mutation alone proves no user impact.
 
-- **Mark each confirmed finding blocking or deferred.** A finding blocks when it breaks an invariant in the state that ships, when shipping it would do damage that can't be undone, or when it is a gate failure the change introduced. Everything else is deferred (status `deferred`): minors, defects in a state that is not being shipped, and missing tests for guards that hold today. A deferred finding keeps its evidence and goes on the follow-up list.
-- **Pre-existing findings go to the backlog** (status `backlog`) unless they break the change's own promise or the owner pulls them in. Show the backlog to the owner at each report.
-- Group blocking defects that share a root cause, and name the cause.
-- Settle every design choice a fix would otherwise guess at, and write it into `brief.md` as a decision. Rounds with settled choices had about 0.14 regressions per item. A round that sent an undiagnosed "it feels off" item had 0.63.
-- Regrade severity against the invariants, regressions included. A realistic scenario that breaks an invariant is a major. A rare input that breaks one (an unusual config, file system, file name or environment) stays minor, and the ledger says why.
-- **A fix that needs a new mechanism is a new piece.** A new check with its own rules, a new stored field, a new authorization path, a new process or protocol: stop, tell the owner, and frame it as its own piece with its own review. A fix round removes a defect. In the later case study, a guard designed inside a fix round produced two of the next review's major findings.
-- Fold in owner reports and live incidents, so they ship with the round.
-- Overrule a refutation only with evidence, and say so in the ledger. An executed reproduction overrules a read-only refutation.
-- **Two requirements that pull against each other** (a pendulum risk) go to the owner as a stated trade-off before the implementer sees them. Flag a mechanism that changed in two consecutive fix rounds as a pendulum candidate in the ledger, so its next regression fires R2 at once.
-- Tell the owner now what blocks and what is deferred. Do not wait for the end of the loop.
+For each proposed blocker write one evidence chain in the ledger.
 
-When nothing blocks, go to step 10.
+1. **Reachability.** Which supported user action or system event reaches this code in the configuration being released?
+2. **Failure.** What happened instead of the expected result? Cite a failing test, reproduction with output, captured incident or decisive code path with concrete inputs and outcome. Never replay a dangerous action to collect proof.
+3. **Consequence.** Which named release requirement fails, who is affected and how badly? Explain any severity change.
+
+Block a demonstrated material breach, including rare data loss, privacy violations and irreversible harm. A failing mandatory check blocks in its own right. Identify the check and its evidence separately. Missing proof of a speculative defect does not establish a blocker. Preserve unresolved risks and investigate credible high-impact reports safely before claiming readiness.
+
+- Put rare, low-impact defects, optional coverage improvements and issues confined to inactive features on the owner's board or follow-up list with evidence and a revisit condition. Pre-existing issues go to the backlog unless they break this release's promise or the owner brings them in.
+- Group related findings by the behavior that failed. Reuse the same group across rounds and restarts. Merge duplicate reports of one failure. If a fix introduces the opposite failure or the same mechanism fails again after a repair, apply R2 before another edit.
+- Record design decisions in `brief.md`. Route a genuinely new mechanism through R3. Fold in new evidence without restarting unaffected work. Overrule a refutation only with evidence and log the reason.
+- Report the decision now. With no open blockers, proceed to the final checks in step 10. For blockers, apply the decision rules before starting a repair.
 
 ### 6. Fix round (implementer)
 
 Write the fix prompt from the template in [references/prompts.md](references/prompts.md#fix). Its contract:
 
 - Fix every item in the round, which are the blocking ones, or reject one with a reason verified against the code, naming the requirement it conflicts with. Deferred and backlog items are not in the round.
-- Fix a shared cause once, and say which items it closes.
+- Fix a shared cause once and list the items it closes. For R2, start with the joint comparison below. Keep the ordinary successful path and every previous failure in the same test run.
 - Write a test per item that fails before the fix and passes after it.
 - Never weaken, delete, skip or loosen an assertion or fixture to pass.
 - Change nothing the items do not need. If a fix seems to need a new mechanism, stop and say so.
 - List every caller of a changed shared helper. Test the opposite requirement of any new guard, latch, timeout or retry.
-- State the commit policy in one place, and only once.
+- State the commit policy in one place, and only once. Include only focused checks in the repair prompt.
 
 Hand it to the implementer: run Codex with the prompt, launch a fresh subagent in the piece's worktree, or give it to the user.
 
-**Several implementers in parallel** (one per area, each in its own worktree): give each group an explicit list of the files it owns and the files it must not touch. When one group's fix needs something from another group's files, write that interface into both prompts as a fixed name and signature before either starts, and have the consumer keep a fallback so its worktree compiles before the merge. A request for an interface that arrives mid-round goes to the owning group, never to the requester. Merge the branches one at a time and run the gates after each merge.
+**Several implementers in parallel** (one per area, each in its own worktree): give each group an explicit list of the files it owns and the files it must not touch. When one group's fix needs something from another group's files, write that interface into both prompts as a fixed name and signature before either starts, and have the consumer keep a fallback so its worktree compiles before the merge. A request for an interface that arrives mid-round goes to the owning group, never to the requester. Merge branches one at a time and check the affected paths and integration points after each merge.
 
 ### 7. Snapshot the fix
 
@@ -165,49 +163,51 @@ Run `scripts/snapshot.sh` again with `--prev` pointing at the previous snapshot.
 
 ### 8. Fix-check
 
-Launch what the depth table says, in one message:
+Limit this pass to `delta.patch`, its affected callers, the original failure and the behaviors that must survive. Keep passing evidence for untouched areas. Launch the checks for the chosen depth together.
 
 - **Fix-checkers:** split by item number. Each item gets a verdict: `fixed`, `partial` (say what's left), `not-fixed`, `rejected-ok` or `rejected-wrong`. If an item's test still passes with the fix reverted in a throwaway copy, the item is `partial`.
 - **A regression hunter** (standard depth when shared code changed, full depth always): works through the five-point checklist in [references/prompts.md](references/prompts.md#hunt). It covers shared paths, changed contracts, mirror failures, test integrity, and the report's coverage claims.
-- **The fast gates:** run them yourself in parallel with the agents. A gate item closes when its check passes, whatever a checker says about it.
+- **Focused checks.** Run the affected checks yourself in parallel with the agents. A gate item closes when its check passes, whatever a checker says about it.
 
 Merge duplicate regressions, send each that needs one to a refuter under the same rule as review findings (step 4), and regrade the survivors with the blocking rule of step 5. A regression that does not break the state that ships is deferred. Record the depth of each one, so a regression of a regression is visible.
 
 ### 9. Decide
 
-Apply the decision rules below, top to bottom. The first rule that matches picks the next step. Write the rule and the numbers behind it into the ledger.
+Record the rule and the evidence behind each decision. Apply R1–R3 once per new event. Resolve rejections with R7 before choosing R4, R5 or R6. R8 and R9 govern scheduling throughout. Never start another round from a label or duplicate report alone.
 
 ### 10. Ship
 
-Run the full gates yourself on the final tree, then ask the owner before any merge, push or deploy. Their approval covers only the step they approved. Give the owner the follow-up list with the release: each deferred finding in one line, with what it affects and when it should be done (before a switch is turned on, or whenever). Write a status entry wherever the user keeps them (knowledge base, PR description, ticket).
+Verify every required final result against the actual candidate using step 2. Resolve a failing required check before shipping. Follow the user's approvals for each merge, push, deployment and activation. Verify what is installed and enabled after delivery. List deferred findings with impact and revisit conditions in the owner's tracker. Report the actual result, including any remaining gap.
 
 ## Decision rules
 
 | # | Signal | Next step |
 |---|---|---|
-| R1 | The owner reports a problem, or a live incident happens, while a round is open | Fold it into the round. Restart the round if it started under about 10 minutes ago. |
-| R2 | A regression mirrors the finding just fixed, or the same mechanism regressed in two fix-checks in a row (a pendulum) | Stop patching. Write both failure modes as tests, state the trade-off, and have the owner decide. Then one fix round. |
-| R3 | A fix needs a new mechanism, or a fix round added one (a new check with its own rules, process, watcher, protocol or authorization path) | Stop the round. Tell the owner and frame the mechanism as its own piece, with its own review at the depth it warrants. |
-| R4 | Nothing blocks: no blocking finding is open, no regression blocks, and the gates pass | Ship (step 10) with the follow-up list |
-| R5 | A blocking item is `partial`, `not-fixed` or `rejected-wrong`, a regression blocks, or a gate item still fails, and the round budget has rounds left | One fix round with the checker's evidence pasted in, then a fix-check |
-| R6 | The same, and the round budget is spent | Stop. Report to the owner: what still blocks, the evidence, and the options (one more round, ship with the feature switched off, re-plan). The owner picks. |
+| R1 | A new owner report or incident arrives | Capture the evidence, triage the affected path immediately and keep unaffected results. Continue through the rules for any remaining work. |
+| R2 | A fix causes the opposite failure or the same mechanism fails a second time after an attempted repair | Stop patching individual examples. Compare the cases together as described below, change the approach and apply the existing repair policy. |
+| R3 | A fix needs or adds a new process, protocol, authorization path or other independent mechanism | Frame and review the new mechanism at its own risk level. Keep unrelated work moving. |
+| R4 | No open blocker remains and focused checks pass | Complete the final checks, then deliver within the user's authorization (step 10). |
+| R5 | A proven blocker remains and repair is authorized, including an unlimited repair policy | Fix the cause and run a focused fix-check. Keep all relevant regression tests. |
+| R6 | A proven blocker remains and an applicable finite repair budget is exhausted | Report the evidence and available choices to the owner. Keep the release blocked. Do not apply this rule when ongoing repair is authorized. |
 | R7 | The implementer rejected an item | The fix-check judges it. A rejection that upholds a stated invariant stands. Route the requirement to whoever owns it. Never send a narrower version of a rejected requirement back. |
-| R8 | Two rounds would edit the same files | Queue the second |
+| R8 | Work competes for one resource | Serialize only access to that resource. |
 | R9 | Usage is at the user's reserve threshold (default: no new review past 70% of the window) | Take the snapshot now and schedule the review after the window resets |
 
-A second full review of the same piece happens only when the owner asks for one, or when the change now contains a merge with the base. When the owner asks, an area re-review (full lenses on the area that changed, normal fix-checkers for the rest) is the first choice.
+**R2 in practice.** Count distinct failures across snapshots, even when titles or line numbers change or other work intervenes. A duplicate report of one incident counts once. Recurrence alone does not promote deferred findings. For a blocking recurrence, before editing again, put all known failing examples, the opposite behavior and a normal control in one comparison. Show expected and actual results before and after the fix. Identify the shared cause, explain why the previous approach failed and choose a different approach that satisfies the cases together. Adding another special case or tuning the same threshold without a new explanation does not qualify. Ask the owner only when the requirements genuinely conflict or separate approval is required. Keep the same authorization and retry limits.
 
-What to expect: most pieces ship after one fix round. In the first case study the first fix-check found a regression 10 times in 11, which is why the round after it needs the owner's yes.
+For example, expiring an upload token after restart fixes stale uploads but breaks a valid reconnect. Compare restart, reconnect and an uninterrupted upload together. Distinguish the two lifecycle events instead of changing the timeout again.
+
+**Review scope.** A fix, a merge or the passage of time alone never resets review. Inspect the integration delta and what depends on it. Repeat a wider review only if required, requested, or a specific risk makes earlier review insufficient. Record the gap and restrict that pass to the affected area when possible.
 
 ## Severity
 
 Set severity against the owner's invariants, not in the abstract.
 
-- **blocker:** the piece's core promise breaks on a normal path, or shipping causes damage that can't be undone. Give a refutation a second refuter.
+- **blocker:** the piece's core promise breaks on a normal path, or shipping causes damage that can't be undone. Use the second refuter rule at full depth.
 - **major:** a realistic scenario breaks an invariant. That covers wrong output, lost data, a privacy or security leak, a hang, an unattended service that can't recover, or a test that can't fail for a claim that matters.
-- **minor:** a real defect with limited reach. That covers an error reason thrown away, a log flood, docs drift, a vacuous test for a low-stakes claim, an edge case with a workaround, or an invariant broken only by a rare input. On unattended code, look twice at error-reporting minors: one preceded the first case study's live incident.
+- **minor:** a real defect with limited reach. That covers an error reason thrown away, a log flood, docs drift, a vacuous test for a low-stakes claim, an edge case with a workaround, or a rare input with limited impact. On unattended code, look twice at error-reporting minors: one preceded the first case study's live incident.
 
-Severity and blocking are different questions. A major in a state that is not being shipped is deferred. A minor that corrupts data in the shipped state blocks.
+Severity and blocking are different questions. A major in a state that is not being shipped is deferred. Data corruption in the shipped state blocks even if a reviewer called it minor.
 
 Severity is about this change. A pre-existing defect keeps its severity for the backlog but doesn't start a fix round unless it breaks the change's own promise.
 
@@ -216,9 +216,9 @@ Severity is about this change. A pre-existing defect keeps its severity for the 
 A piece is done when all of these hold:
 
 1. Every blocking finding is `fixed`, or `rejected-ok` with its requirement routed to the owner.
-2. The fix-check found nothing that blocks, or the owner chose how to proceed under R6.
-3. You ran the full gates yourself on the final tree and saw them pass.
-4. The risk tags' evidence is in hand, or the owner agreed to supply it by using the feature. That means a real device for device features, side-by-side frames against the prototype for visual work, and scores holding on every answer key for measured work.
+2. The fix-check found no outstanding blocker in the agreed release scope. An exhausted budget never counts as success.
+3. You verified all required checks for the final tree and recorded the evidence.
+4. The required real-world evidence is in hand. If verification depends on later owner use, report that check as pending. That means a real device for device features, side-by-side frames against the prototype for visual work, and scores holding on every answer key for measured work.
 5. The owner has the follow-up list: every deferred finding, the backlog, and anything left open on purpose.
 
 ## The ledger
@@ -226,7 +226,7 @@ A piece is done when all of these hold:
 The loop's state lives in files, never only in this conversation. That lets a multi-day loop survive context compaction. Keep the folder somewhere a restart doesn't wipe, such as `~/Logs/<piece>-review/` or wherever the user keeps review evidence:
 
 - `brief.md`: purpose, invariants, risk tags, depth, the state that ships, round budget, decisions, protected resources, checks.
-- `ledger.json`: every finding. Each has an id (`F` review, `G` regression, `C` gate), severity as raised and as verified, whether it blocks, lenses, verdicts with reasons, status, attempts, the parent of a regression, and a history line per check.
+- `ledger.json`: every finding. Track severity as raised and decided, action, failure, requirement, impact, evidence, group, verdict, status and history. Keep comparison results and reusable check records alongside the findings.
 - `s<n>/`: one folder per snapshot.
 - `prompts/` and `reports/`: every prompt sent and every report received.
 - `log.md`: one line per decision, naming the rule that fired.
@@ -256,7 +256,7 @@ A second data point, a whole-repo sweep run with Claude subagents as implementer
 - The implementer's fix round usually takes longer than the review, and it reruns checks and brings its own regressions. That is why one round is the default.
 - Run full reviews one at a time. Two at once took a usage window from 50% to 85% in 20 minutes.
 - **Cap concurrency at about 8 agents.** Tests, git and probes from 16 to 20 agents drove the load average to 20 to 46, and over 100 test runs timed out for load alone. Agents then spend their time classifying flakes.
-- **Gates under load:** run with a generous per-test timeout, and treat a timeout as a failure only after it repeats in an isolated rerun.
+- **Checks under load.** Preserve any timeout. Isolate it only when the project permits a retry. Keep infrastructure failures distinct from product defects.
 - **Start big phases near the top of a usage window.** A fix round paused halfway costs a resume and leaves worktrees mid-edit. Near the user's threshold, take the snapshot and write the next phase's prompts, and launch after the reset.
 - **Pausing:** stop the agents, write `RESUME.md`, and schedule one wake-up for just after the reset that checks the window really reset, restarts the watcher and resumes each agent. In Claude Code, stop with TaskStop and resume by id with SendMessage, and a stopped subagent keeps its context. An agent started with `agent.sh` starts again from its prompt file.
 - Before the first review, start the user's usage watcher if they have one. Re-arm it when it expires, and stop it when the loop ends.
@@ -264,12 +264,14 @@ A second data point, a whole-repo sweep run with Claude subagents as implementer
 
 ## Report to the user
 
-After triage, and whenever the owner must decide something:
+After triage, a material change in status, or delivery, lead with what the user can actually use.
 
-- **Status:** a verdict line and the rule that fired.
+- **Installed and active.** Name the revision and what was observed on the target. Distinguish reviewed, merged, deployed and enabled.
+- **Verified.** Say which version ran, where, and what the evidence proves. Label simulated checks and any remaining real-world check.
+- **Still failing and next.** Describe the user-visible impact, the next concrete action and which independent work can continue.
 - **Blocking items** by severity, each with what was executed and the path to its evidence.
 - **Follow-up list:** the deferred findings and the backlog, one line each.
-- **Decisions needed:** budget spent, pendulums, a fix that needs a new mechanism, upheld rejections, spec-based refutations.
+- **Decisions needed.** Ask only for unresolved choices or missing authority. State the consequence of each option.
 - **Totals:** rounds, reviews and fix-checks so far, with tokens and minutes.
 - **Repo rule suggestions:** traps that cost time and that the repo's context files don't cover, given as file and exact text. Don't edit the repo's files for them unless asked.
 
@@ -288,5 +290,5 @@ Use the user's writing style. Keep refuted findings to one line each.
 - **The snapshot is not the deployment.** OS permissions, network rules and real devices are invisible to a tree read. For unattended services, add a deployed smoke test as its own gate.
 - **Offline cases prove nothing about a model.** When behavior depends on a model's judgment, a case counts only after a live run. Run every case of the touched feature, several times.
 - **An installed copy can be stale.** When the skill is installed by copy, compare it with its source repository before a long loop.
-- **Merge rounds stay separate.** Preview a merge in a throwaway worktree to count conflicts, then make the merge its own round with a merge-lens review. Don't bundle it with fixes.
+- **Merge checks.** Inspect conflict resolutions and changed contracts through the merge lens. Reuse unaffected checks subject to step 2.
 - **Measured work runs its own loop.** When the goal is a number (recall, latency), score each round against labelled ground truth. Check the labels before blaming the code, and retire a blind set once it's been seen. Run a review on the result when the targets hold.

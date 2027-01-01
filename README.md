@@ -9,9 +9,9 @@ A review loop for coding agents. It takes a change until it is ready to ship, an
 
 You built a change, or an agent built it for you. This skill runs the review. Fresh subagents read a frozen snapshot of the change, each through one lens. A second set of subagents tries to disprove what they found.
 
-Every confirmed finding is then sorted by one question: does it break what you are about to ship? The implementer fixes the ones that do, and a fix-check rules on each fix. The rest goes on a follow-up list with its evidence.
+The orchestrator decides which findings block release. Reviewers show how someone reaches a failure, what breaks and which release requirement it violates. The implementer repairs proven blockers and checks recurring failures together. Other confirmed findings go on a follow-up list with evidence.
 
-The depth of the review is chosen up front and scales with the change. The default budget is one fix round and one fix-check. Nothing merges, pushes or deploys without your approval.
+Choose the depth up front. The default budget is one fix round and one fix-check. Your own repair policy takes priority, including an instruction to continue fixing confirmed blockers. Merges, pushes and deployments require your authorization.
 
 ## Contents
 
@@ -52,11 +52,11 @@ Your agent session is the orchestrator. It writes every prompt, runs the checks 
 |---|---|---|
 | Frame | You and the orchestrator | A short brief: what the change does, three to six concrete invariants, the depth, the state that ships and the round budget |
 | Build | Implementer | Codex, a subagent in its own worktree, or you. Skipped when the change already exists |
-| Gates | Orchestrator | Runs the checks that cover the change. The implementer's green is never taken on trust |
+| Gates | Orchestrator | Runs focused checks while building and all required checks on the final candidate |
 | Snapshot | Orchestrator | Freezes the tree and the patch. Reviewers never read the live checkout |
 | Review | Fresh subagents | One per lens, in parallel: correctness, failure handling, safety and security, tests and design |
 | Refute | Fresh subagents | One per finding that needs it. Each tries to disprove one claim from the code |
-| Triage | Orchestrator | Marks each confirmed finding blocking or deferred, and tells you right away |
+| Triage | Orchestrator | Verifies the failure, decides severity and records the reason for blocking or deferring it |
 | Fix round | Implementer | Fixes the blocking items, each with a test that fails before the fix and passes after |
 | Fix-check | Fresh subagents | Rule on each fix and hunt for regressions the fix introduced |
 | Ship | You | Approve the merge, push or deploy. You get the follow-up list with the release |
@@ -76,7 +76,7 @@ You can ask for a deeper review at any point. The skill never goes deeper withou
 
 ## What blocks a release
 
-Severity and blocking are separate questions. A finding blocks when it breaks an invariant in the state that ships, when shipping it would do damage that can't be undone, or when it is a check failure the change introduced.
+A severity label is a proposal. The orchestrator checks the supported action or runtime event, the observed failure and its impact on a named release requirement. A failing test, a recorded incident or a decisive code path with concrete inputs can supply the evidence. A rare layout issue with limited impact goes on the board. A rare loss of data still blocks. Required checks must pass even when no reviewer found a defect.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/triage-dark.webp">
@@ -87,8 +87,9 @@ A few rules keep the fix round small:
 
 - **Deferred findings keep their evidence.** Each gets one line on the follow-up list, with what it affects and when it should be done, such as "before the switch is turned on".
 - **Missing-test findings are capped at five.** A tests lens that removes guards one at a time can report every survivor. It is asked for the five that guard an invariant in the state that ships.
-- **A fix that needs a new mechanism is a new piece.** A new check with its own rules, a new stored field, a new authorization path: the round stops and the mechanism gets its own review. In one run, a guard designed inside a fix round produced two of the next review's major findings.
-- **No second full review by default.** It happens when you ask for one, or when the change now contains a merge with the base.
+- **Review new mechanisms separately.** Give a new process, protocol or authorization path the review its risk warrants. Keep independent work moving.
+- **Change the approach on recurrence.** If a repair breaks reconnect while fixing restart, test both cases alongside a normal transfer before editing again. Show the same comparison after fixing the shared cause. Bring the owner in when two requirements genuinely conflict.
+- **Review the batch once.** Afterward, check the delta, affected callers and regressions. Reuse passing evidence while its inputs remain valid. Broaden checks for a specific dependency, failure, unresolved risk or requirement. Run the required final suite on the release candidate and respect exact revision and retry rules.
 
 ## Independent reviewers
 
@@ -106,18 +107,18 @@ Several review passes are worth more than one only when they are independent. In
 
 ## The rules that pick the next step
 
-After a fix-check, the first rule that matches decides what happens. The rule and the numbers behind it go into the log.
+The log records each decision and its evidence. Use R1–R3 for new events, R7 for rejections and R4–R6 to choose the next step. R8 and R9 govern scheduling.
 
 | # | Signal | Next step |
 |---|---|---|
-| R1 | You report a problem, or a live incident happens, while a round is open | Fold it into the round |
-| R2 | A regression mirrors the finding just fixed, or one mechanism regressed twice in a row | Stop patching. Write both failure modes as tests and have the owner decide the trade-off |
-| R3 | A fix needs a new mechanism, or a fix round added one | Stop the round. The mechanism becomes its own piece with its own review |
-| R4 | Nothing blocks and the gates pass | Ship, with the follow-up list |
-| R5 | Something still blocks and the budget has rounds left | One fix round with the checker's evidence, then a fix-check |
-| R6 | Something still blocks and the budget is spent | Stop and report. You pick: one more round, ship switched off, or re-plan |
+| R1 | You report a problem or a live incident happens | Triage the affected path and preserve unaffected work |
+| R2 | A fix causes the opposite failure or the same mechanism fails again after repair | Compare all failures and a normal case together, then change the approach |
+| R3 | A fix needs or adds a new mechanism | Review the new mechanism at its own depth and continue independent work |
+| R4 | No blocker remains and focused checks pass | Complete required final checks and verify authorized delivery |
+| R5 | A proven blocker remains and repairs are authorized | Fix the cause, then verify the delta and affected behavior |
+| R6 | A proven blocker remains and a finite budget is exhausted | Keep the release blocked and present options. Skip this rule under continuous repair |
 | R7 | The implementer rejected an item | The fix-check judges the rejection |
-| R8 | Two rounds would edit the same files | Queue the second |
+| R8 | Work competes for one resource | Serialize access to that resource only |
 | R9 | Usage is at your reserve threshold | Take the snapshot now and run the review after the window resets |
 
 ## What you get
@@ -135,7 +136,7 @@ The loop's state lives in files, so a review that runs for days survives a resta
 └── reports/          every report received
 ```
 
-After triage, and whenever you need to decide something, you get a short report: a verdict line with the rule that fired, the blocking items with their evidence, the follow-up list, the decisions waiting on you, and the totals so far.
+After triage, material changes and delivery, you get the installed revision and activation status, what was verified and where, what still fails, and the next action. The report includes evidence for blockers, follow-ups and unresolved decisions. A merge alone says nothing about which build is running.
 
 ## Works in any harness
 
